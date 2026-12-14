@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle, Banknote, BellRing, CheckCircle2, ChefHat, Clock, Coins, Loader2, Lock, PackageCheck, PackagePlus,
-  Receipt, Rocket, ShoppingBag, Snowflake, Store, Target, TrendingDown, TrendingUp, Trophy, Users, Warehouse, FastForward,
+  Receipt, Rocket, RotateCcw, ShoppingBag, Snowflake, Store, Target, TrendingDown, TrendingUp, Trophy, Users, Warehouse, FastForward,
 } from 'lucide-react';
 import BuRatnaCharacter from './BuRatnaCharacter';
 import HintBanner from './HintBanner';
@@ -12,7 +12,7 @@ import { useGameAudio } from './useGameAudio';
 import { CARD, TACTILE, WOOD_BG } from './theme';
 import {
   LOW_CASH, LOW_STOCK, PACK_SIZE, QUEUE_LENGTH, SHOP_MENU, SUPPLIES, SUPPLY_KEYS, TOTAL_CUSTOMERS, TOTAL_WAVES, WAVE_SIZE,
-  changeOptions, idleStockValue, queueFrom, stockEfficiency,
+  LATE_PAY_PERCENT, changeOptions, idleStockValue, latePrice, queueFrom, stockEfficiency,
 } from './chapter2/shopData';
 import { api, formatDuration, formatRupiah } from '../../lib/api';
 
@@ -82,6 +82,23 @@ export default function Chapter2LiveShop({ me, room, partner, shop, catalog, tok
   const targetReached = shop.shared_money >= shop.target_money;
   const bonus = useBonusComplete(room, token, onStateChange);
 
+  // customers_served turun = kedai diulang setelah bangkrut → antrean & kesabaran mulai dari awal.
+  const servedRef = useRef(served);
+  const [epoch, setEpoch] = useState(0);
+  useEffect(() => {
+    if (served < servedRef.current) setEpoch((e) => e + 1);
+    servedRef.current = served;
+  }, [served]);
+
+  if (shop.is_bankrupt) {
+    return (
+      <div className="mx-auto max-w-7xl space-y-5">
+        <BonusBanner summary="bankrupt" />
+        <BankruptScreen me={me} partner={partner} room={room} shop={shop} ledger={ledger} token={token} onActionDone={onActionDone} />
+      </div>
+    );
+  }
+
   if (targetReached || wavesDone) {
     return (
       <div className="mx-auto max-w-7xl space-y-5">
@@ -123,7 +140,7 @@ export default function Chapter2LiveShop({ me, room, partner, shop, catalog, tok
       <SharedHud shop={shop} served={served} />
       <HintBanner hints={hints} onDismiss={onDismissHint} />
       {me.role === 'cashier' ? (
-        <CashierCounter me={me} partner={partner} room={room} shop={shop} catalog={catalog} token={token} queue={queue} realtime={realtime} sendPing={sendPing} onActionDone={onActionDone} />
+        <CashierCounter key={epoch} me={me} partner={partner} room={room} shop={shop} catalog={catalog} token={token} queue={queue} realtime={realtime} sendPing={sendPing} onActionDone={onActionDone} />
       ) : (
         <WarehouseRoom me={me} partner={partner} room={room} shop={shop} catalog={catalog} token={token} queue={queue} realtime={realtime} sendPing={sendPing} onActionDone={onActionDone} />
       )}
@@ -156,6 +173,88 @@ function useBonusComplete(room, token, onStateChange) {
 }
 
 /**
+ * Game over: kas habis (bangkrut). Kedua pemain melihat layar ini dan salah satu
+ * menekan "Ulangi Bab Bonus" (POST bonus-restart) untuk mulai lagi dari kas & stok awal.
+ */
+function BankruptScreen({ me, partner, room, shop, ledger, token, onActionDone }) {
+  const { playClick, playError } = useGameAudio();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+
+  useEffect(() => { playError(); }, [playError]);
+
+  const restart = async () => {
+    if (busy) return;
+    playClick();
+    setBusy(true);
+    setError(null);
+    try {
+      const state = await api(`/rooms/${room.room_code}/bonus-restart`, { method: 'POST', token });
+      onActionDone(state, { type: 'restart' });
+    } catch (err) {
+      playError();
+      setError(err.message);
+      setBusy(false);
+    }
+  };
+
+  const idle = idleStockValue(shop.inventory);
+  const cashier = me.role === 'cashier' ? me : partner;
+  const warehouse = me.role === 'warehouse' ? me : partner;
+
+  return (
+    <section className={`${CARD} celebration-pop overflow-hidden`} aria-labelledby="bankrupt-title" role="alertdialog">
+      <div className="border-b-2 border-slate-800 bg-rose-500 px-4 py-4 text-center">
+        <p className="text-xs font-black uppercase tracking-[0.3em] text-rose-100">Game Over</p>
+        <h2 id="bankrupt-title" className="text-3xl font-black text-white [text-shadow:2px_2px_0_#7f1d1d] sm:text-4xl">Kedai Bangkrut!</h2>
+      </div>
+
+      <div className="p-5">
+        <div className="mb-5 flex flex-wrap items-end justify-center gap-4">
+          <RoleCharacter role="cashier" gender={cashier?.avatar_skin} mood="shocked" size={100} caption={cashier?.name ?? 'Kasir'} />
+          <BuRatnaCharacter
+            mood="shocked"
+            size={120}
+            title="Pemilik Kedai"
+            dialogue={`Waduh, kas kita tinggal ${formatRupiah(shop.shared_money)}! Uangnya habis untuk kulakan, padahal bahan di gudang belum terjual. Ayo ulangi dan belanja secukupnya saja, ya.`}
+          />
+          <RoleCharacter role="warehouse" gender={warehouse?.avatar_skin} mood="shocked" size={100} caption={warehouse?.name ?? 'Stok Gudang'} />
+        </div>
+
+        <dl className="mx-auto mb-5 grid max-w-3xl gap-3 sm:grid-cols-3">
+          <ResultStat icon={Coins} tone="bg-rose-50" label="Kas Akhir" value={formatRupiah(shop.shared_money)} note="Kas habis, kedai tidak bisa beroperasi" />
+          <ResultStat icon={PackagePlus} tone="bg-amber-50" label="Pengeluaran Restock" value={formatRupiah(ledger?.restockCost ?? 0)} note={`${ledger?.restocks ?? 0}× kulakan`} />
+          <ResultStat icon={TrendingDown} tone="bg-slate-50" label="Modal Membeku di Rak" value={formatRupiah(idle)} note="Bahan dibeli tapi belum terjual" />
+        </dl>
+
+        <div className="mx-auto max-w-xl rounded-xl border-2 border-dashed border-slate-800 bg-[#fff6c7] p-3 text-sm font-semibold text-slate-700">
+          <p className="mb-1 font-black text-slate-900">Tips agar tidak bangkrut lagi:</p>
+          <ul className="list-disc space-y-0.5 pl-5">
+            <li>Stok Gudang: kulakan hanya bahan yang dibutuhkan antrean, jangan menimbun.</li>
+            <li>Kasir: layani pelanggan sebelum kesabarannya habis agar mereka membayar penuh.</li>
+            <li>Saling kirim ping supaya tahu bahan mana yang benar-benar habis.</li>
+          </ul>
+        </div>
+
+        <div className="mt-6 flex flex-col items-center gap-2">
+          <button
+            type="button"
+            onClick={restart}
+            disabled={busy}
+            className={`${TACTILE} prolog-cta-pulse flex items-center gap-2 rounded-2xl bg-[#ffd23f] px-6 py-3.5 text-lg font-black text-slate-900 disabled:opacity-60`}
+          >
+            {busy ? <Loader2 className="h-5 w-5 animate-spin" aria-hidden /> : <RotateCcw className="h-5 w-5" aria-hidden />}
+            Ulangi Bab Bonus
+          </button>
+          <p className="text-xs font-semibold text-slate-500">Kas kembali {formatRupiah(50000)} dan stok kembali seperti awal. Cukup salah satu dari kalian yang menekan.</p>
+          {error && <p className="text-sm font-semibold text-rose-700" role="alert">{error}</p>}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+/**
  * Banner judul Bab Bonus. Saat bermain, berisi tombol "Lanjut ke Bab 3 Sekarang"
  * dengan konfirmasi singkat untuk kelas yang waktunya hampir habis.
  */
@@ -175,9 +274,11 @@ function BonusBanner({ target, skip, summary = false }) {
       </div>
       <div className="flex flex-wrap items-center gap-3 px-4 py-3">
         <p className="min-w-0 flex-1 text-sm font-semibold leading-relaxed text-slate-700">
-          {summary
+          {summary === 'bankrupt'
+            ? 'Kedai bangkrut! Kas habis karena belanja bahan terlalu banyak. Ulangi Bab Bonus dan atur belanja dengan lebih hemat.'
+            : summary
             ? 'Bab Bonus selesai! Lihat hasil kerja sama kalian, lalu lanjutkan ke tantangan coding terakhir.'
-            : `Tahap bonus untuk menguji sistem Kasir dan Stok Gudang yang sudah kalian rakit di Bab 1. Capai kas ${formatRupiah(target)} sebelum lanjut ke Bab 3: Coding Money Tracker.`}
+            : `Tahap bonus untuk menguji sistem Kasir dan Stok Gudang yang sudah kalian rakit di Bab 1. Capai kas ${formatRupiah(target)} sebelum lanjut ke Bab 3: Coding Money Tracker. Awas: pelanggan yang kesal hanya membayar ${LATE_PAY_PERCENT}%, dan kas Rp0 berarti bangkrut!`}
         </p>
 
         {skip && !confirming && (
@@ -360,10 +461,17 @@ function CashierCounter({ me, partner, room, shop, catalog, token, queue, realti
                 </div>
                 <div className="mt-2 flex items-center justify-between gap-2">
                   <RecipeIcons recipe={menu.recipe} inventory={shop.inventory} size="h-5 w-5" />
-                  <span className="font-mono text-xs font-black text-slate-700">{formatRupiah(menu.price)}</span>
+                  {ratio === 0 ? (
+                    <span className="text-right font-mono text-xs font-black">
+                      <s className="text-slate-400">{formatRupiah(menu.price)}</s>{' '}
+                      <span className="text-rose-600">{formatRupiah(latePrice(menu.price))}</span>
+                    </span>
+                  ) : (
+                    <span className="font-mono text-xs font-black text-slate-700">{formatRupiah(menu.price)}</span>
+                  )}
                 </div>
                 <div className="mt-2"><PatienceBar ratio={ratio} /></div>
-                {ratio === 0 && <p className="mt-1 text-[11px] font-black text-rose-600">Pelanggan mulai kesal! Cepat layani.</p>}
+                {ratio === 0 && <p className="mt-1 text-[11px] font-black text-rose-600">Kesabaran habis! Pelanggan kesal dan hanya membayar {LATE_PAY_PERCENT}%.</p>}
               </li>
             );
           })}
@@ -374,6 +482,7 @@ function CashierCounter({ me, partner, room, shop, catalog, token, queue, realti
         <CookingStation
           key={front.index}
           customer={front}
+          late={patience(front) === 0}
           me={me}
           partner={partner}
           room={room}
@@ -389,7 +498,7 @@ function CashierCounter({ me, partner, room, shop, catalog, token, queue, realti
   );
 }
 
-function CookingStation({ customer, me, partner, room, shop, catalog, token, realtime, sendPing, onActionDone }) {
+function CookingStation({ customer, late, me, partner, room, shop, catalog, token, realtime, sendPing, onActionDone }) {
   const { playClick, playError, playCashRegister } = useGameAudio();
   const serverMenu = catalog?.menu?.find((m) => m.key === customer.menuKey);
   const menu = SHOP_MENU[customer.menuKey];
@@ -446,12 +555,13 @@ function CookingStation({ customer, me, partner, room, shop, catalog, token, rea
       return;
     }
     setSubmitting(true);
+    const wasLate = late;
     try {
-      const state = await api(`/rooms/${room.room_code}/serve-order`, { method: 'POST', token, body: { menu_key: customer.menuKey } });
+      const state = await api(`/rooms/${room.room_code}/serve-order`, { method: 'POST', token, body: { menu_key: customer.menuKey, late: wasLate } });
       playCashRegister();
       onActionDone(state, {
         type: 'serve',
-        money_delta: price,
+        money_delta: wasLate ? latePrice(price) : price,
         inventory_delta: Object.fromEntries(recipe.map((k) => [k, -1])),
       });
     } catch (err) {
@@ -471,6 +581,11 @@ function CookingStation({ customer, me, partner, room, shop, catalog, token, rea
           <p className="flex items-center gap-1.5 text-xs font-black uppercase tracking-widest text-emerald-700"><ChefHat className="h-4 w-4" aria-hidden /> Meja Racik</p>
           <h2 id="cook-title" className="text-2xl font-black text-slate-900">{menu.name}</h2>
           <p className="text-sm font-semibold text-slate-600">Pesanan {customer.name} · {formatRupiah(price)}</p>
+          {late && (
+            <p className="mt-1 inline-flex items-center gap-1 rounded-full border-2 border-rose-600 bg-rose-50 px-2 py-0.5 text-xs font-black text-rose-700" role="status">
+              <AlertTriangle className="h-3.5 w-3.5" aria-hidden /> {customer.name} sudah kesal: kas hanya bertambah {formatRupiah(latePrice(price))} ({LATE_PAY_PERCENT}%)
+            </p>
+          )}
         </div>
         <div className="flex items-end gap-2">
           <RoleCharacter role="cashier" gender={me.avatar_skin} mood={submitting ? 'thinking' : mood} size={90} caption={`${me.name} (Kamu)`} />

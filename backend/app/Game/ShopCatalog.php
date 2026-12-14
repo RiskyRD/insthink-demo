@@ -20,6 +20,9 @@ final class ShopCatalog
 
     public const TARGET_MONEY = 120000;
 
+    /** Pelanggan yang kesabarannya habis hanya membayar persentase ini dari harga menu. */
+    public const LATE_PAY_PERCENT = 20;
+
     public const STARTING_INVENTORY = [
         'kopi' => 3,
         'susu' => 3,
@@ -84,6 +87,43 @@ final class ShopCatalog
     public static function supplyName(string $key): string
     {
         return self::SUPPLIES[$key]['name'] ?? $key;
+    }
+
+    /** Uang yang masuk kas untuk satu pesanan; pelanggan yang kesal hanya membayar 20%. */
+    public static function paidAmount(int $price, bool $late): int
+    {
+        return $late ? intdiv($price * self::LATE_PAY_PERCENT, 100) : $price;
+    }
+
+    /**
+     * Kedai bangkrut jika kas habis (Rp0), atau kas tidak cukup untuk kulakan paket
+     * termurah sementara stok tidak cukup untuk membuat menu apa pun (macet total).
+     */
+    public static function isBankrupt(int $money, array $inventory): bool
+    {
+        if ($money <= 0) {
+            return true;
+        }
+
+        $cheapestPack = min(array_column(self::SUPPLIES, 'pack_price'));
+        if ($money >= $cheapestPack) {
+            return false;
+        }
+
+        foreach (self::MENU as $menu) {
+            $canMake = true;
+            foreach ($menu['recipe'] as $item => $qty) {
+                if (($inventory[$item] ?? 0) < $qty) {
+                    $canMake = false;
+                    break;
+                }
+            }
+            if ($canMake) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /** Katalog yang dilihat Kasir: menu, harga jual, dan resep. */

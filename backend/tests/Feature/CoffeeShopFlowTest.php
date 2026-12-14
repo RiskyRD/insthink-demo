@@ -116,6 +116,55 @@ class CoffeeShopFlowTest extends TestCase
             ->assertJsonPath('missing_items.0.item_key', 'gula_aren');
     }
 
+    public function test_late_customer_pays_only_twenty_percent(): void
+    {
+        $this->reachBonus();
+
+        $this->postJson($this->url('serve-order'), ['menu_key' => 'es_kopi_aren', 'late' => true], $this->cashier)
+            ->assertOk()
+            ->assertJsonPath('shop.shared_money', 53600) // 50000 + 20% × 18000
+            ->assertJsonPath('shop.customers_served', 1);
+        Event::assertDispatched(ShopStateUpdated::class, fn ($e) => ($e->broadcastWith()['last_action']['money_delta'] ?? null) === 3600);
+    }
+
+    public function test_bankrupt_shop_blocks_actions_until_restart(): void
+    {
+        $this->reachBonus();
+        $this->postJson($this->url('bonus-restart'), [], $this->cashier)
+            ->assertOk()
+            ->assertJsonPath('shop.shared_money', 50000)
+            ->assertJsonPath('shop.is_bankrupt', false);
+
+        $this->postJson($this->url('serve-order'), ['menu_key' => 'pisang_goreng'], $this->cashier)->assertOk();
+        Room::where('room_code', $this->code)->update(['shared_money' => 0]);
+
+        $this->getJson($this->url('state'), $this->warehouse)->assertJsonPath('shop.is_bankrupt', true);
+        $this->postJson($this->url('serve-order'), ['menu_key' => 'pisang_goreng'], $this->cashier)
+            ->assertStatus(409)
+            ->assertJsonPath('message', 'Kedai bangkrut! Kas sudah habis. Ulangi Bab Bonus dari awal bersama pasanganmu.');
+        $this->postJson($this->url('restock'), ['item_key' => 'kopi', 'qty' => 3], $this->warehouse)->assertStatus(409);
+
+        $this->postJson($this->url('bonus-restart'), [], $this->warehouse)
+            ->assertOk()
+            ->assertJsonPath('room.phase', 'bonus')
+            ->assertJsonPath('shop.shared_money', 50000)
+            ->assertJsonPath('shop.customers_served', 0)
+            ->assertJsonPath('shop.inventory.gula_aren', 2)
+            ->assertJsonPath('shop.is_bankrupt', false);
+        Event::assertDispatched(ShopStateUpdated::class, fn ($e) => ($e->broadcastWith()['last_action']['type'] ?? null) === 'restart');
+    }
+
+    public function test_low_cash_without_sellable_stock_is_bankrupt(): void
+    {
+        $this->reachBonus();
+        Room::where('room_code', $this->code)->update([
+            'shared_money' => 2000, // kurang dari paket termurah (Rp3.000)
+            'inventory' => json_encode(['kopi' => 8, 'susu' => 0, 'gula_aren' => 0, 'pisang' => 0, 'cokelat' => 0, 'kemasan' => 0]),
+        ]);
+
+        $this->getJson($this->url('state'), $this->cashier)->assertJsonPath('shop.is_bankrupt', true);
+    }
+
     public function test_restock_limits(): void
     {
         $this->reachBonus();

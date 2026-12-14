@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  BookOpen, Check, CheckCircle2, ClipboardList, Coffee, Eraser, GraduationCap, Hourglass, Loader2, NotebookPen,
+  BookOpen, Check, CheckCircle2, ClipboardList, Coffee, Eraser, FastForward, GraduationCap, Hourglass, Loader2, NotebookPen,
   PartyPopper, Play, Rocket, Store, Users, WifiOff, XCircle,
 } from 'lucide-react';
 import BuRatnaCharacter from './BuRatnaCharacter';
@@ -291,6 +291,13 @@ function TutorialStage({ runner, onFinish }) {
             );
           })}
         </ol>
+        {!finished && (
+          <SkipButton
+            label="Lewati Tutorial"
+            question="Lewati tutorial dan langsung rakit sistem utama?"
+            onConfirm={() => { playClick(); onFinish(); }}
+          />
+        )}
       </header>
 
       <div className="mb-5 rounded-2xl border-2 border-slate-800 bg-gradient-to-b from-[#e3f4fb] to-[#fff6dc] p-3">
@@ -441,6 +448,23 @@ function BuildStage({
     });
   };
 
+  /**
+   * Lewati Bab 1 bila tim buntu: dicatat sebagai satu uji gagal (error_category "skipped")
+   * agar terlihat di dashboard fasilitator, lalu memakai chapter1-complete seperti biasa.
+   */
+  const skipChapter = async () => {
+    if (testing || submitting) return;
+    playClick();
+    const skippedCode = code.trim() || '# Bab 1 dilewati';
+    setFeedback({ mood: 'idle', text: 'Tidak apa-apa! Kita lanjut dulu ke kedai. Kemampuan Python-mu akan diuji lagi di Bab 3.' });
+    await api(`/rooms/${room.room_code}/chapter1-attempt`, {
+      method: 'POST',
+      token,
+      body: { code: skippedCode.slice(0, 5000), output: '[DILEWATI] Pemain memilih melewati Bab 1.', error_category: 'skipped' },
+    }).catch(() => {});
+    await submit({ code: skippedCode.slice(0, 5000), output: '[DILEWATI] Bab 1 dilewati oleh pemain.' });
+  };
+
   const defaultDialogue = `Susun blok ${mission.title} sesuai Kartu Misi. Ingat, beberapa angka hanya diketahui oleh ${partner?.name ?? 'partnermu'}. Tanyakan atau minta dikirimi petunjuk!`;
   const mood = testing ? 'thinking' : feedback?.mood ?? 'idle';
   const allPassed = report?.every((r) => r.passed);
@@ -480,6 +504,12 @@ function BuildStage({
             </div>
           )}
           <PartnerStatus partner={partner} realtime={realtime} doneText="sudah mengaktifkan sistemnya!" />
+          <SkipButton
+            label="Lewati Bab 1"
+            question="Lewati Bab 1? Sistemmu dianggap aktif dan skor ketelitian berkurang sedikit."
+            disabled={testing || submitting}
+            onConfirm={skipChapter}
+          />
         </div>
       </section>
 
@@ -532,6 +562,47 @@ function BuildStage({
       </div>
 
       <CustomerQueue role={role} tests={mission.tests} report={report} testing={testing} />
+    </div>
+  );
+}
+
+/** Tombol lewati dengan konfirmasi singkat, agar siswa yang buntu tetap bisa lanjut bermain. */
+function SkipButton({ label, question, onConfirm, disabled = false }) {
+  const { playClick } = useGameAudio();
+  const [confirming, setConfirming] = useState(false);
+
+  if (!confirming) {
+    return (
+      <button
+        type="button"
+        onClick={() => { playClick(); setConfirming(true); }}
+        disabled={disabled}
+        className={`${TACTILE} inline-flex items-center justify-center gap-1.5 rounded-xl bg-white px-3 py-1.5 text-sm font-black text-slate-900 disabled:opacity-50`}
+      >
+        <FastForward className="h-4 w-4" aria-hidden /> {label}
+      </button>
+    );
+  }
+
+  return (
+    <div className="hint-in flex max-w-xs flex-wrap items-center gap-2 rounded-xl border-2 border-slate-800 bg-[#fff1c1] px-3 py-2" role="alertdialog" aria-label={`Konfirmasi ${label.toLowerCase()}`}>
+      <span className="text-sm font-bold text-slate-800">{question}</span>
+      <button
+        type="button"
+        onClick={() => { setConfirming(false); onConfirm(); }}
+        disabled={disabled}
+        autoFocus
+        className={`${TACTILE} rounded-lg bg-[#4f8f3a] px-3 py-1 text-sm font-black text-white disabled:opacity-60`}
+      >
+        Ya, lewati
+      </button>
+      <button
+        type="button"
+        onClick={() => { playClick(); setConfirming(false); }}
+        className={`${TACTILE} rounded-lg bg-white px-3 py-1 text-sm font-bold text-slate-900`}
+      >
+        Batal
+      </button>
     </div>
   );
 }

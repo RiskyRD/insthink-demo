@@ -125,6 +125,10 @@ export function changeOptions(roomCode, customer, price) {
     .map((o) => o.value);
 }
 
+/** Pelanggan yang kesabarannya habis hanya membayar 20% (sama dengan ShopCatalog::LATE_PAY_PERCENT). */
+export const LATE_PAY_PERCENT = 20;
+export const latePrice = (price) => Math.floor((price * LATE_PAY_PERCENT) / 100);
+
 // ----------------------------------------------------------------------
 // Buku kas klien (ringkasan performa tim)
 // ----------------------------------------------------------------------
@@ -159,6 +163,10 @@ export function recordAction(ledger, action) {
   }
   if (action.type === 'restock') {
     return { ...ledger, restockCost: ledger.restockCost + Math.abs(action.money_delta), unitsBought: ledger.unitsBought + units, restocks: ledger.restocks + 1 };
+  }
+  if (action.type === 'restart') {
+    // Kedai bangkrut lalu diulang: buku kas mulai dari nol, waktu mulai Bab Bonus tetap.
+    return { ...emptyLedger(), chapter2StartedAt: ledger.chapter2StartedAt };
   }
   return ledger;
 }

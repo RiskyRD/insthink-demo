@@ -368,6 +368,8 @@ class GameSessionController extends Controller
 
         $data = $request->validate([
             'menu_key' => ['required', 'string', Rule::in(ShopCatalog::menuKeys())],
+            // true jika kesabaran pelanggan sudah habis saat dilayani → hanya membayar 20%.
+            'late' => ['sometimes', 'boolean'],
         ], [
             'menu_key.required' => 'Pilih menu yang dipesan pelanggan.',
             'menu_key.in' => 'Menu tersebut tidak tersedia di kedai.',
@@ -407,8 +409,11 @@ class GameSessionController extends Controller
                 $delta[$item] = -$qty;
             }
 
+            $late = (bool) ($data['late'] ?? false);
+            $paid = ShopCatalog::paidAmount($menu['price'], $late);
+
             $room->inventory = $inventory;
-            $room->shared_money += $menu['price'];
+            $room->shared_money += $paid;
             $room->customers_served += 1;
             $room->save();
 
@@ -423,7 +428,8 @@ class GameSessionController extends Controller
                 'by' => $me->player_name,
                 'key' => $data['menu_key'],
                 'label' => $menu['name'],
-                'money_delta' => $menu['price'],
+                'money_delta' => $paid,
+                'late' => $late,
                 'inventory_delta' => $delta,
             ])];
 
@@ -502,6 +508,44 @@ class GameSessionController extends Controller
         return response()->json($this->projector->state($room, $me));
     }
 
+    /**
+     * POST /api/rooms/{roomCode}/bonus-restart
+     * Kedai bangkrut di Bab Bonus → kas, stok, dan antrean pelanggan diulang dari awal.
+     * Hanya bisa dipanggil saat kedai benar-benar bangkrut; boleh oleh peran mana pun.
+     */
+    public function bonusRestart(string $roomCode, Request $request): JsonResponse
+    {
+        $player = $this->authorizePlayer($request, $roomCode);
+
+        [$room, $me, $events] = $this->withRoomLock($player->room_id, fn () => DB::transaction(function () use ($player) {
+            [$room, $me] = $this->lockRoomAndPlayer($player);
+
+            abort_unless($room->phase === Room::PHASE_BONUS, 409, 'Kedai hanya bisa diulang saat Bab Bonus berlangsung.');
+
+            // Pasangan sudah menekan lebih dulu: kedai sudah diulang, tidak ada perubahan.
+            if (! $room->isBankrupt()) {
+                return [$room, $me, []];
+            }
+
+            $room->resetShop();
+            $room->load('players');
+
+            return [$room, $me, [new ShopStateUpdated($room->room_code, $room->shopState(), $room->publicSummary(), [
+                'type' => 'restart',
+                'role' => $me->role,
+                'by' => $me->player_name,
+                'key' => null,
+                'label' => 'Kedai diulang',
+                'money_delta' => 0,
+                'inventory_delta' => [],
+            ])]];
+        }));
+
+        $this->broadcastAll($events);
+
+        return response()->json($this->projector->state($room, $me));
+    }
+
     // ------------------------------------------------------------------
 
     private function authorizePlayer(Request $request, string $roomCode): RoomPlayer
@@ -558,6 +602,11 @@ class GameSessionController extends Controller
             $room->shared_money >= $room->target_money,
             409,
             'Target kas sudah tercapai. Kedai tutup, ayo lanjut ke Bab 3: Coding Money Tracker!',
+        );
+        abort_if(
+            $room->isBankrupt(),
+            409,
+            'Kedai bangkrut! Kas sudah habis. Ulangi Bab Bonus dari awal bersama pasanganmu.',
         );
     }
 

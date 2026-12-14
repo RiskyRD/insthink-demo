@@ -39,6 +39,9 @@ Route::middleware('auth:room')->group(function () {
         ->middleware('throttle:120,1');
     Route::post('/rooms/{roomCode}/restock', [GameSessionController::class, 'restock'])
         ->middleware('throttle:120,1');
+    // Kedai bangkrut → ulangi Bab Bonus dari kas & stok awal.
+    Route::post('/rooms/{roomCode}/bonus-restart', [GameSessionController::class, 'bonusRestart'])
+        ->middleware('throttle:30,1');
 });
 
 // Mode Fasilitator. Membutuhkan header: X-Admin-Passcode: <PIN dari ADMIN_PASSCODE>

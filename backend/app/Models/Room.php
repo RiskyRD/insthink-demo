@@ -115,7 +115,26 @@ class Room extends Model
             'customers_served' => $this->customers_served,
             'inventory' => $this->normalizedInventory(),
             'max_stock' => ShopCatalog::MAX_STOCK,
+            'is_bankrupt' => $this->isBankrupt(),
         ];
+    }
+
+    /** Bab Bonus berakhir bangkrut: kas habis dan kedai harus diulang dari awal. */
+    public function isBankrupt(): bool
+    {
+        return $this->phase === self::PHASE_BONUS
+            && $this->shared_money < $this->target_money
+            && ShopCatalog::isBankrupt((int) $this->shared_money, $this->normalizedInventory());
+    }
+
+    /** Kembalikan kas, stok, dan pelanggan Bab Bonus ke kondisi awal. */
+    public function resetShop(): void
+    {
+        $this->update([
+            'shared_money' => ShopCatalog::STARTING_MONEY,
+            'inventory' => ShopCatalog::STARTING_INVENTORY,
+            'customers_served' => 0,
+        ]);
     }
 
     /**
